@@ -25,7 +25,8 @@ function cleanText(value: unknown) {
 }
 
 function normalizePhone(value: unknown) {
-  return cleanText(value).replace(/\D/g, "");
+  const digits = cleanText(value).replace(/\D/g, "");
+  return digits.length === 10 && digits.startsWith("10") ? `0${digits}` : digits;
 }
 
 function parseNumber(value: unknown): number | null {
@@ -42,11 +43,19 @@ function toMonthKey(date: string) {
 function parseDateValue(value: unknown): string | null {
   if (!value) return null;
 
+  if (typeof value === "number") {
+    const date = XLSX.SSF.parse_date_code(value);
+    if (!date) return null;
+    return parseDateValue(`${date.y}-${date.m}-${date.d}`);
+  }
+
   if (value instanceof Date && !Number.isNaN(value.getTime())) {
     const yyyy = value.getFullYear();
     const mm = String(value.getMonth() + 1).padStart(2, "0");
     const dd = String(value.getDate()).padStart(2, "0");
-    return `${yyyy}-${mm}-${dd}`;
+    const result = `${yyyy}-${mm}-${dd}`;
+    const date = new Date(`${result}T00:00:00Z`);
+    return Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== result ? null : result;
   }
 
   const text = cleanText(value);
@@ -62,7 +71,9 @@ function parseDateValue(value: unknown): string | null {
     const yyyy = match[1];
     const mm = match[2].padStart(2, "0");
     const dd = match[3].padStart(2, "0");
-    return `${yyyy}-${mm}-${dd}`;
+    const result = `${yyyy}-${mm}-${dd}`;
+    const date = new Date(`${result}T00:00:00Z`);
+    return Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== result ? null : result;
   }
 
   const asDate = new Date(text);
@@ -97,7 +108,7 @@ function getValueByHeader(row: Record<string, unknown>, headerGroups: string[][]
 export function parseShipmentsFromWorkbook(buffer: ArrayBuffer) {
   const workbook = XLSX.read(buffer, {
     type: "array",
-    cellDates: true,
+    cellDates: false,
   });
 
   const firstSheetName = workbook.SheetNames[0];
@@ -105,11 +116,27 @@ export function parseShipmentsFromWorkbook(buffer: ArrayBuffer) {
     throw new Error("엑셀 시트를 찾을 수 없습니다.");
   }
 
-  const sheet = workbook.Sheets[firstSheetName];
-  const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, {
-    defval: "",
-    raw: false,
-  });
+  const rows: Record<string, unknown>[] = [];
+  const sheetNames: string[] = [];
+  for (const name of workbook.SheetNames) {
+    const sheet = workbook.Sheets[name];
+    const grid = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, defval: "", raw: true });
+    const headerIndex = grid.findIndex((row) => {
+      const headers = row.map((cell) => normalizeHeader(cleanText(cell)));
+      return headers.some((h) => /발송일|출고일|日期/.test(h)) &&
+        headers.some((h) => /송장번호|单号/.test(h)) &&
+        headers.some((h) => /전화|电话/.test(h));
+    });
+    if (headerIndex < 0) continue;
+    sheetNames.push(name);
+    rows.push(...XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, {
+      range: XLSX.utils.decode_range(sheet["!ref"] || "A1").s.r + headerIndex,
+      defval: "", raw: true,
+    }));
+  }
+  if (sheetNames.length === 0) {
+    throw new Error("발송일(日期), 송장번호(单号), 전화(电话) 열을 찾을 수 없습니다.");
+  }
 
   const shipments: ParsedShipment[] = [];
   let skippedCount = 0;
@@ -119,6 +146,7 @@ export function parseShipmentsFromWorkbook(buffer: ArrayBuffer) {
       ["발송일", "日期"],
       ["日期"],
       ["발송일"],
+      ["출고일"],
     ]);
 
     const trackingValue = getValueByHeader(row, [
@@ -192,7 +220,7 @@ export function parseShipmentsFromWorkbook(buffer: ArrayBuffer) {
       continue;
     }
 
-    if (!shippedDate || !trackingNumber || !phoneNormalized) {
+    if (!shippedDate || !trackingNumber || phoneNormalized.length !== 11) {
       skippedCount += 1;
       continue;
     }
@@ -214,7 +242,7 @@ export function parseShipmentsFromWorkbook(buffer: ArrayBuffer) {
   }
 
   return {
-    sheetName: firstSheetName,
+    sheetName: sheetNames.join(", "),
     shipments,
     rowCountTotal: rows.length,
     rowCountValid: shipments.length,

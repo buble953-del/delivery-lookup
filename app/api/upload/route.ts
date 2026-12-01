@@ -137,6 +137,7 @@ export async function POST(request: NextRequest) {
       .single();
 
     if (uploadLogError || !uploadedFile) {
+      console.error("upload:history_insert", { code: uploadLogError?.code });
       return NextResponse.json(
         { ok: false, error: uploadLogError?.message || "업로드 로그 저장 실패" },
         { status: 500 }
@@ -145,7 +146,9 @@ export async function POST(request: NextRequest) {
 
     const sourceFileId = uploadedFile.id;
 
-    const rowsToUpsert = filteredShipments.map((item: ShipmentRow) => ({
+    // Keep the last occurrence before batching: PostgreSQL rejects duplicate conflict targets.
+    const uniqueShipments = [...new Map(filteredShipments.map((item) => [item.tracking_number, item])).values()];
+    const rowsToUpsert = uniqueShipments.map((item: ShipmentRow) => ({
       ...item,
       source_file_id: sourceFileId,
     }));
@@ -158,6 +161,7 @@ export async function POST(request: NextRequest) {
       });
 
       if (error) {
+        console.error("upload:shipments_upsert", { code: error.code });
         return NextResponse.json(
           { ok: false, error: error.message },
           { status: 500 }
@@ -171,6 +175,7 @@ export async function POST(request: NextRequest) {
       .lt("shipped_date", shippedDateCutoff);
 
     if (cleanupShipmentsError) {
+      console.error("upload:shipments_cleanup", { code: cleanupShipmentsError.code });
       return NextResponse.json(
         { ok: false, error: cleanupShipmentsError.message },
         { status: 500 }
@@ -183,6 +188,7 @@ export async function POST(request: NextRequest) {
       .lt("uploaded_at", getUploadedAtCutoffIso(30));
 
     if (cleanupUploadHistoryError) {
+      console.error("upload:history_cleanup", { code: cleanupUploadHistoryError.code });
       return NextResponse.json(
         { ok: false, error: cleanupUploadHistoryError.message },
         { status: 500 }
