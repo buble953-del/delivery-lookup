@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import AdminShipmentSearch from "./AdminShipmentSearch";
 
 type UploadSummary = {
   fileName: string;
@@ -291,6 +292,8 @@ export default function AdminUploadClient() {
             로그아웃
           </button>
         </div>
+
+        <AdminShipmentSearch />
 
         <div className="space-y-4">
           <input
